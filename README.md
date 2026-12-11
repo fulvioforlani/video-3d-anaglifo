@@ -61,6 +61,12 @@ Nessun dato viene raccolto o inviato. I fotogrammi sono elaborati in locale nel 
 ## Licenza
 MIT, vedi [LICENSE](LICENSE).
 
+## Novità 1.2.0
+- **Zoom che ingrandisce tutto**: con lo zoom il riquadro 3D esce dal riquadro del video e cresce fino a coprire tutta la finestra del browser (utile con gli Short verticali); solo oltre la finestra l'immagine viene tagliata. Zoom massimo 8x.
+- **Rotella del mouse** sopra il video: zoom avanti e indietro verso il punto del mouse (la pagina non scorre).
+- **Trascina col mouse** per spostarti nell'immagine ingrandita, senza bordi neri.
+- **Clic** sull'immagine ingrandita: pausa / riprendi.
+
 ## Novità 1.1.0
 - Funziona su tutti i siti e negli iframe (permesso "tutti i siti").
 - Trova i video anche dentro Shadow DOM.

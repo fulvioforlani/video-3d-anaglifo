@@ -2,6 +2,8 @@
   if (window.__p3d) return; window.__p3d = true;
   const DEF = {trans:10, mode:2, ana:0, aspect:0, swap:false, eyes:0, depth:0, zoom:1, px:0, py:0, sat:1, con:1, gam:1, bri:1};
   let acc = 0, lastT = performance.now(), boundVid = null;
+  let GEO = null, trasc = null;   // 11-12-26: geometria del riquadro ingrandito e trascinamento in corso
+  const ZMAX = 8;
   let S = {...DEF}, on = false, vid = null, cv = null, gl = null, U = {}, tex = null, host = null, sh = null, loopId = 0;
 
   const save = () => { try { chrome.storage.local.set({p3d:S}); } catch(e){} };
@@ -12,7 +14,7 @@
   const VS = `attribute vec2 p; varying vec2 uv; void main(){ uv=vec2(p.x*.5+.5, .5-p.y*.5); gl_Position=vec4(p,0.,1.); }`;
   const FS = `precision mediump float;
 varying vec2 uv; uniform sampler2D tex;
-uniform float mode, shift, swp, ana, bri, zoom, sat, con, gam; uniform vec2 ew, pan;
+uniform float mode, shift, swp, ana, bri, zoom, sat, con, gam; uniform vec2 ew, pan; uniform vec4 vis;
 vec3 grade(vec3 c){ float y=dot(c,vec3(.299,.587,.114)); c=mix(vec3(y),c,sat); c=(c-.5)*con+.5; return pow(max(c,0.),vec3(1./gam)); }
 vec3 eye(float e, vec2 q){
   if (q.x<0.||q.x>1.||q.y<0.||q.y>1.) return vec3(0.);
@@ -23,7 +25,7 @@ vec3 eye(float e, vec2 q){
   return texture2D(tex, c).rgb;
 }
 void main(){
-  float a = swp; vec2 q = (uv-.5)/zoom + .5 + pan;
+  float a = swp; vec2 q = ((vis.zw + uv*vis.xy)-.5)/zoom + .5 + pan;   // vis: parte visibile del riquadro ingrandito
   vec3 L = eye(a, q + vec2(shift*ew.x,0.));
   vec3 R = eye(1.-a, q - vec2(shift*ew.y,0.));
   L = grade(L); R = grade(R);
@@ -51,7 +53,7 @@ void main(){
     tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    for (const n of ['mode','shift','swp','ana','bri','zoom','sat','con','gam','ew','pan']) U[n] = gl.getUniformLocation(pr, n);
+    for (const n of ['mode','shift','swp','ana','bri','zoom','sat','con','gam','ew','pan','vis']) U[n] = gl.getUniformLocation(pr, n);
     return true;
   }
 
@@ -84,6 +86,23 @@ void main(){
   const prog = () => S.trans > 0 ? Math.min(1, acc / (S.trans*1000)) : 1;
   const effDepth = () => S.depth * prog();
 
+  // riquadro ingrandito (11-12-26, rifatto per gli Short verticali): parte dal video visibile (vr, bw0 x bh0) e cresce di 'zoom'
+  // SENZA limite. Se sta nella finestra VWxVH resta dentro; se e' piu' grande copre la finestra e il resto esce dai bordi.
+  // Sullo schermo va solo la parte dentro la finestra (canvas = parte visibile); vis = quale parte del riquadro e' (per lo shader).
+  // px, py (11-12-26 pan col mouse): spostamento del riquadro ingrandito in frazioni della sua misura. Il riquadro non
+  // scopre mai bordi neri: se e' piu' grande della finestra resta sempre sopra tutta la finestra. ex, ey = spostamento vero.
+  function ingrandito(vr, bw0, bh0, zoom, VW, VH, px, py) {
+    const gw = bw0 * zoom, gh = bh0 * zoom;
+    const cx = vr.left + vr.width / 2 - (px || 0) * gw, cy = vr.top + vr.height / 2 - (py || 0) * gh;
+    const lim = (c, g, V) => g <= V ? Math.min(Math.max(c - g / 2, 0), V - g) : Math.min(Math.max(c - g / 2, V - g), 0);
+    const L = lim(cx, gw, VW), T = lim(cy, gh, VH);
+    const x0 = Math.max(L, 0), y0 = Math.max(T, 0), x1 = Math.min(L + gw, VW), y1 = Math.min(T + gh, VH);
+    return {left: x0, top: y0, w: x1 - x0, h: y1 - y0, L: L, T: T, gw: gw, gh: gh,
+            ex: (vr.left + vr.width / 2 - (L + gw / 2)) / gw, ey: (vr.top + vr.height / 2 - (T + gh / 2)) / gh,
+            vis: [(x1 - x0) / gw, (y1 - y0) / gh, (x0 - L) / gw, (y0 - T) / gh]};
+  }
+  window.__p3dIngrandito = ingrandito;
+
   let stTxt = '';
   function status(msg) { msg = msg || ''; if (sh && msg !== stTxt) { stTxt = msg; sh.getElementById('st').textContent = msg; } }
 
@@ -102,19 +121,35 @@ void main(){
     else ar = vw/vh;
     const W = v.offsetWidth, H = v.offsetHeight; if (!W || !H) return;
     const w = Math.min(W, H*ar), h = w/ar, dpr = devicePixelRatio || 1;
-    if (cv.previousSibling !== v) v.parentNode.insertBefore(cv, v.nextSibling);
-    cv.style.left = (v.offsetLeft + (W-w)/2) + 'px'; cv.style.top = (v.offsetTop + (H-h)/2) + 'px';
-    cv.style.width = w + 'px'; cv.style.height = h + 'px';
-    const zi = getComputedStyle(v).zIndex; cv.style.zIndex = zi === 'auto' ? '' : zi;
-    // correzione per transform propri del video (es. translate(-50%,-50%)) e contenitori trasformati
-    const vr = v.getBoundingClientRect(), cr = cv.getBoundingClientRect(), k = vr.width / W || 1;
-    if (isFinite(k) && k > 0) {
-      const dx = (vr.left + vr.width/2) - (cr.left + cr.width/2), dy = (vr.top + vr.height/2) - (cr.top + cr.height/2);
-      if (Math.abs(dx) > .5 || Math.abs(dy) > .5) {
-        cv.style.left = (v.offsetLeft + (W-w)/2 + dx/k) + 'px'; cv.style.top = (v.offsetTop + (H-h)/2 + dy/k) + 'px';
+    // 11-12-26 (Fulvio): lo zoom deve ingrandire TUTTA l'immagine, non tagliarla dentro il riquadro del video.
+    // Con zoom > 1 il riquadro 3D esce dal video (position:fixed) e cresce fino alla finestra; solo lo zoom che
+    // avanza oltre la finestra diventa taglio (zoom nello shader).
+    const vr = v.getBoundingClientRect(), k = vr.width / W || 1;
+    let zs = S.zoom, cw = w, ch = h, vis = [1, 1, 0, 0], pan = [S.px, S.py]; GEO = null;
+    if (S.zoom > 1.001 && isFinite(k) && k > 0) {
+      const g = ingrandito(vr, w*k, h*k, S.zoom, innerWidth, innerHeight, S.px, S.py);
+      GEO = {vr: vr, bw0: w*k, bh0: h*k, VW: innerWidth, VH: innerHeight, g: g};
+      const par = document.fullscreenElement || document.documentElement;
+      if (cv.parentNode !== par) par.appendChild(cv);
+      cv.style.position = 'fixed'; cv.style.zIndex = '2147483646';
+      cv.style.left = g.left + 'px'; cv.style.top = g.top + 'px'; cv.style.width = g.w + 'px'; cv.style.height = g.h + 'px';
+      cw = g.w; ch = g.h; zs = 1; vis = g.vis; pan = [0, 0]; cv.style.pointerEvents = 'auto'; cv.style.cursor = trasc ? 'grabbing' : 'grab';
+    } else {
+      cv.style.position = 'absolute'; cv.style.pointerEvents = 'none';
+      if (cv.previousSibling !== v) v.parentNode.insertBefore(cv, v.nextSibling);
+      cv.style.left = (v.offsetLeft + (W-w)/2) + 'px'; cv.style.top = (v.offsetTop + (H-h)/2) + 'px';
+      cv.style.width = w + 'px'; cv.style.height = h + 'px';
+      const zi = getComputedStyle(v).zIndex; cv.style.zIndex = zi === 'auto' ? '' : zi;
+      // correzione per transform propri del video (es. translate(-50%,-50%)) e contenitori trasformati
+      const cr = cv.getBoundingClientRect();
+      if (isFinite(k) && k > 0) {
+        const dx = (vr.left + vr.width/2) - (cr.left + cr.width/2), dy = (vr.top + vr.height/2) - (cr.top + cr.height/2);
+        if (Math.abs(dx) > .5 || Math.abs(dy) > .5) {
+          cv.style.left = (v.offsetLeft + (W-w)/2 + dx/k) + 'px'; cv.style.top = (v.offsetTop + (H-h)/2 + dy/k) + 'px';
+        }
       }
     }
-    const bw = Math.round(w*dpr), bh = Math.round(h*dpr);
+    const bw = Math.round(cw*dpr), bh = Math.round(ch*dpr);
     if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; gl.viewport(0, 0, bw, bh); }
     if (v.readyState < 2) return;
     try {
@@ -128,11 +163,11 @@ void main(){
     const pg = prog();
     status(pg < 1 ? 'Transizione: ora ' + (effDepth()>0?'+':'') + effDepth().toFixed(1) + '% → ' + S.depth.toFixed(1) + '%' : '');
     gl.uniform1f(U.mode, S.mode); gl.uniform1f(U.shift, effDepth()/100); gl.uniform1f(U.swp, S.swap?1:0);
-    gl.uniform1f(U.ana, S.ana); gl.uniform1f(U.bri, S.bri); gl.uniform1f(U.zoom, S.zoom);
+    gl.uniform1f(U.ana, S.ana); gl.uniform1f(U.bri, S.bri); gl.uniform1f(U.zoom, zs); gl.uniform4f(U.vis, vis[0], vis[1], vis[2], vis[3]);
     gl.uniform1f(U.sat, S.sat); gl.uniform1f(U.con, S.con); gl.uniform1f(U.gam, S.gam);
-    gl.uniform2f(U.ew, S.eyes==1?2:S.eyes==2?0:1, S.eyes==2?2:S.eyes==1?0:1); gl.uniform2f(U.pan, S.px, S.py);
+    gl.uniform2f(U.ew, S.eyes==1?2:S.eyes==2?0:1, S.eyes==2?2:S.eyes==1?0:1); gl.uniform2f(U.pan, pan[0], pan[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    if (!cv.parentNode) v.parentNode.insertBefore(cv, v.nextSibling);
+    if (!cv.parentNode) (S.zoom > 1.001 ? (document.fullscreenElement || document.documentElement) : v.parentNode).appendChild(cv);
   }
   // video di un altro dominio senza CORS: chiede al background di aggiungere l'header CORS
   // alle risposte media di questa scheda, poi ricarica il video dallo stesso punto
@@ -152,7 +187,7 @@ void main(){
   }
 
   // ---------- pannello ----------
-  const SL = [['depth','Profondità (fine)',-30,30,.05],['trans','Transizione s',0,60,1],['zoom','Zoom',1,4,.01],['px','◀ ▶',-.5,.5,.002,true],['py','▲ ▼',-.5,.5,.002],['sat','Colore',.5,3,.02],['con','Contrasto',.7,1.8,.02],['gam','Gamma',.6,2,.02],['bri','Luminosità',.6,1.8,.02]];
+  const SL = [['depth','Profondità (fine)',-30,30,.05],['trans','Transizione s',0,60,1],['zoom','Zoom',1,ZMAX,.01],['px','◀ ▶',-.5,.5,.002,true],['py','▲ ▼',-.5,.5,.002],['sat','Colore',.5,3,.02],['con','Contrasto',.7,1.8,.02],['gam','Gamma',.6,2,.02],['bri','Luminosità',.6,1.8,.02]];
   function buildPanel() {
     host = document.createElement('div');
     host.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483647;';
@@ -217,6 +252,46 @@ void main(){
     return on ? 'on' : 'off';
   }
   window.__p3dToggle = () => toggle();
+
+  // 11-12-26 (Fulvio): rotella = zoom verso il punto del mouse; trascina = sposta; clic senza trascinare = pausa/play.
+  function dentro(x, y, r) { return r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; }
+  function zoomVerso(nz, mx, my) {
+    nz = Math.max(1, Math.min(ZMAX, Math.round(nz * 100) / 100));
+    if (nz <= 1.001) { S.zoom = 1; S.px = 0; S.py = 0; return; }
+    if (GEO) {   // il punto sotto il mouse resta fermo
+      const g = GEO.g, fx = (mx - g.L) / g.gw, fy = (my - g.T) / g.gh, gw = GEO.bw0 * nz, gh = GEO.bh0 * nz;
+      const c = {x: mx - fx * gw + gw / 2, y: my - fy * gh + gh / 2}, vr = GEO.vr;
+      const n = ingrandito(vr, GEO.bw0, GEO.bh0, nz, GEO.VW, GEO.VH, (vr.left + vr.width / 2 - c.x) / gw, (vr.top + vr.height / 2 - c.y) / gh);
+      S.px = n.ex; S.py = n.ey;
+    } else { S.px = 0; S.py = 0; }
+    S.zoom = nz;
+  }
+  window.addEventListener('wheel', e => {
+    if (!on || !vid) return;
+    if (!(dentro(e.clientX, e.clientY, cv && cv.isConnected && cv.getBoundingClientRect()) || dentro(e.clientX, e.clientY, vid.getBoundingClientRect()))) return;
+    if (host && e.composedPath().includes(host)) return;   // rotella sul pannello: lasciala ai cursori
+    e.preventDefault(); e.stopPropagation();   // niente scorrimento allo Short successivo
+    zoomVerso(S.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1), e.clientX, e.clientY); syncPanel(); save();
+  }, {capture: true, passive: false});
+  window.addEventListener('mousedown', e => {
+    if (!on || e.button !== 0 || e.target !== cv || !GEO) return;
+    e.preventDefault(); e.stopPropagation();
+    trasc = {x: e.clientX, y: e.clientY, px: S.px, py: S.py, mosso: false};
+  }, true);
+  window.addEventListener('mousemove', e => {
+    if (!trasc || !GEO) return;
+    const dx = e.clientX - trasc.x, dy = e.clientY - trasc.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) trasc.mosso = true;
+    const n = ingrandito(GEO.vr, GEO.bw0, GEO.bh0, S.zoom, GEO.VW, GEO.VH, trasc.px - dx / GEO.g.gw, trasc.py - dy / GEO.g.gh);
+    S.px = n.ex; S.py = n.ey;   // spostamento vero: oltre il bordo non si accumula
+  }, true);
+  window.addEventListener('mouseup', e => {
+    if (!trasc) return;
+    const t = trasc; trasc = null; e.preventDefault(); e.stopPropagation();
+    if (!t.mosso && vid) { if (vid.paused) vid.play().catch(() => {}); else vid.pause(); }
+    syncPanel(); save();
+  }, true);
+  window.addEventListener('click', e => { if (on && e.target === cv) { e.preventDefault(); e.stopPropagation(); } }, true);
 
   window.addEventListener('keydown', e => {
     if (!e.altKey) return;

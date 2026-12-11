@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Video 3D Anaglifo",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Guarda i video 3D (Side-by-Side / Top-Bottom) del browser in anaglifo rosso/ciano, con profondità, zoom e colori regolabili.",
   "permissions": [
     "activeTab",
