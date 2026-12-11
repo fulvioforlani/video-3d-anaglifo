@@ -6,9 +6,17 @@
   const ZMAX = 8;
   let S = {...DEF}, on = false, vid = null, cv = null, gl = null, U = {}, tex = null, host = null, sh = null, loopId = 0;
 
-  const save = () => { try { chrome.storage.local.set({p3d:S}); } catch(e){} };
-  try { chrome.storage.local.get('p3d', r => { if (r && r.p3d) { const o = {...r.p3d}; delete o.mode; Object.assign(S, o); syncPanel(); } }); } catch(e){}
-  try { chrome.storage.onChanged.addListener(c => { if (c.p3d) { const o = {...c.p3d.newValue}; delete o.mode; Object.assign(S, o); syncPanel(); } }); } catch(e){}
+  // 11-12-26 (Fulvio): zoom e spostamento sono della SCHEDA (sessionStorage), non comuni: prima chrome.storage li
+  // mandava a tutte le schede aperte e muovevano tutte insieme. Il resto (profondita', colori, formato) resta comune.
+  const VISTA = ['zoom', 'px', 'py'];
+  const comuni = o => { o = {...o}; delete o.mode; for (const k of VISTA) delete o[k]; return o; };
+  const save = () => {
+    try { chrome.storage.local.set({p3d: comuni(S)}); } catch(e){}
+    try { sessionStorage.setItem('p3dVista', JSON.stringify({zoom: S.zoom, px: S.px, py: S.py})); } catch(e){}
+  };
+  try { const v = JSON.parse(sessionStorage.getItem('p3dVista') || 'null'); if (v) for (const k of VISTA) if (typeof v[k] === 'number') S[k] = v[k]; } catch(e){}
+  try { chrome.storage.local.get('p3d', r => { if (r && r.p3d) { Object.assign(S, comuni(r.p3d)); syncPanel(); } }); } catch(e){}
+  try { chrome.storage.onChanged.addListener(c => { if (c.p3d && c.p3d.newValue) { Object.assign(S, comuni(c.p3d.newValue)); syncPanel(); } }); } catch(e){}
   try { chrome.runtime.onMessage.addListener(m => { if (m && m.cmd === 'toggle') toggle(); }); } catch(e){}
 
   const VS = `attribute vec2 p; varying vec2 uv; void main(){ uv=vec2(p.x*.5+.5, .5-p.y*.5); gl_Position=vec4(p,0.,1.); }`;
@@ -103,6 +111,37 @@ void main(){
   }
   window.__p3dIngrandito = ingrandito;
 
+  // barra dei comandi in basso sull'immagine ingrandita (11-12-26): pausa/play, posizione, tempo. Si vede col mouse
+  // in movimento o in pausa, sparisce dopo 3 s.
+  let barra = null, barraTrasc = false, ultimoMov = 0, clicAttesa = 0;
+  const mmss = t => { t = Math.max(0, Math.floor(t || 0)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+  function barraCrea() {
+    barra = document.createElement('div');
+    barra.style.cssText = 'position:fixed;z-index:2147483646;display:none;align-items:center;gap:10px;padding:6px 12px;box-sizing:border-box;' +
+      'background:rgba(0,0,0,.65);color:#fff;font:13px system-ui,sans-serif;border-radius:8px 8px 0 0;';
+    barra.innerHTML = '<button style="all:unset;cursor:pointer;font-size:18px;width:22px;text-align:center">⏸</button>' +
+      '<input type="range" min="0" max="1000" value="0" style="flex:1;accent-color:#e74c3c;cursor:pointer"><span style="min-width:90px;text-align:right">0:00 / 0:00</span>';
+    const [b, r] = [barra.children[0], barra.children[1]];
+    b.onclick = e => { e.stopPropagation(); if (!vid) return; if (vid.paused) vid.play().catch(() => {}); else vid.pause(); };
+    r.oninput = () => { barraTrasc = true; if (vid && vid.duration) vid.currentTime = r.value / 1000 * vid.duration; };
+    r.onchange = () => { barraTrasc = false; };
+    for (const ev of ['mousedown', 'mouseup', 'click', 'wheel', 'dblclick']) barra.addEventListener(ev, e => e.stopPropagation());
+    barra.addEventListener('mousemove', () => { ultimoMov = performance.now(); });
+  }
+  function barraMostra(v, g) {
+    if (!barra) barraCrea();
+    const par = document.fullscreenElement || document.documentElement;
+    if (barra.parentNode !== par) par.appendChild(barra);
+    const vedi = v.paused || barraTrasc || performance.now() - ultimoMov < 3000;
+    barra.style.display = vedi ? 'flex' : 'none'; if (!vedi) return;
+    const w = Math.min(g.w, 700);
+    barra.style.width = w + 'px'; barra.style.left = (g.left + (g.w - w) / 2) + 'px'; barra.style.top = (g.top + g.h - 40) + 'px';
+    barra.children[0].textContent = v.paused ? '▶' : '⏸';
+    if (!barraTrasc && v.duration) barra.children[1].value = Math.round(v.currentTime / v.duration * 1000);
+    barra.children[2].textContent = mmss(v.currentTime) + ' / ' + (isFinite(v.duration) ? mmss(v.duration) : 'diretta');
+  }
+  function barraNascondi() { if (barra) barra.style.display = 'none'; }
+
   let stTxt = '';
   function status(msg) { msg = msg || ''; if (sh && msg !== stTxt) { stTxt = msg; sh.getElementById('st').textContent = msg; } }
 
@@ -133,9 +172,9 @@ void main(){
       if (cv.parentNode !== par) par.appendChild(cv);
       cv.style.position = 'fixed'; cv.style.zIndex = '2147483646';
       cv.style.left = g.left + 'px'; cv.style.top = g.top + 'px'; cv.style.width = g.w + 'px'; cv.style.height = g.h + 'px';
-      cw = g.w; ch = g.h; zs = 1; vis = g.vis; pan = [0, 0]; cv.style.pointerEvents = 'auto'; cv.style.cursor = trasc ? 'grabbing' : 'grab';
+      cw = g.w; ch = g.h; zs = 1; vis = g.vis; pan = [0, 0]; barraMostra(v, g); cv.style.pointerEvents = 'auto'; cv.style.cursor = trasc ? 'grabbing' : 'grab';
     } else {
-      cv.style.position = 'absolute'; cv.style.pointerEvents = 'none';
+      cv.style.position = 'absolute'; cv.style.pointerEvents = 'none'; barraNascondi();
       if (cv.previousSibling !== v) v.parentNode.insertBefore(cv, v.nextSibling);
       cv.style.left = (v.offsetLeft + (W-w)/2) + 'px'; cv.style.top = (v.offsetTop + (H-h)/2) + 'px';
       cv.style.width = w + 'px'; cv.style.height = h + 'px';
@@ -246,7 +285,7 @@ void main(){
       vid = pickVideo(); frame();
     } else {
       cancelAnimationFrame(loopId);
-      if (cv) cv.remove();
+      if (cv) cv.remove(); barraNascondi();
       if (host) host.style.display = 'none';
     }
     return on ? 'on' : 'off';
@@ -279,6 +318,7 @@ void main(){
     trasc = {x: e.clientX, y: e.clientY, px: S.px, py: S.py, mosso: false};
   }, true);
   window.addEventListener('mousemove', e => {
+    ultimoMov = performance.now();
     if (!trasc || !GEO) return;
     const dx = e.clientX - trasc.x, dy = e.clientY - trasc.y;
     if (Math.abs(dx) + Math.abs(dy) > 4) trasc.mosso = true;
@@ -288,10 +328,26 @@ void main(){
   window.addEventListener('mouseup', e => {
     if (!trasc) return;
     const t = trasc; trasc = null; e.preventDefault(); e.stopPropagation();
-    if (!t.mosso && vid) { if (vid.paused) vid.play().catch(() => {}); else vid.pause(); }
+    if (!t.mosso && vid) {
+      if (clicAttesa) { clearTimeout(clicAttesa); clicAttesa = 0; S.zoom = 1; S.px = 0; S.py = 0; }   // doppio clic = vista azzerata
+      else clicAttesa = setTimeout(() => { clicAttesa = 0; if (vid.paused) vid.play().catch(() => {}); else vid.pause(); }, 260);
+    }
     syncPanel(); save();
   }, true);
   window.addEventListener('click', e => { if (on && e.target === cv) { e.preventDefault(); e.stopPropagation(); } }, true);
+
+  // tasti quando l'immagine ingrandita copre i comandi del sito: spazio = pausa, frecce = -5/+5 s
+  window.addEventListener('keydown', e => {
+    if (!on || !GEO || !vid || e.altKey || e.ctrlKey || e.metaKey) return;
+    const a = document.activeElement;
+    if (a && (a.isContentEditable || /^(input|textarea|select)$/i.test(a.localName))) return;
+    let fatto = true;
+    if (e.key === ' ' || e.key === 'k' || e.key === 'K') { if (vid.paused) vid.play().catch(() => {}); else vid.pause(); }
+    else if (e.key === 'ArrowLeft') vid.currentTime = Math.max(0, vid.currentTime - 5);
+    else if (e.key === 'ArrowRight') vid.currentTime = Math.min(vid.duration || 1e9, vid.currentTime + 5);
+    else fatto = false;
+    if (fatto) { e.preventDefault(); e.stopImmediatePropagation(); ultimoMov = performance.now(); }
+  }, true);
 
   window.addEventListener('keydown', e => {
     if (!e.altKey) return;

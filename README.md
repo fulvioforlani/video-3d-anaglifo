@@ -61,6 +61,12 @@ Nessun dato viene raccolto o inviato. I fotogrammi sono elaborati in locale nel 
 ## Licenza
 MIT, vedi [LICENSE](LICENSE).
 
+## Novità 1.3.0
+- **Zoom e spostamento indipendenti per ogni scheda**: ingrandire un video non cambia gli altri video aperti. Profondità, colori e formato restano comuni.
+- **Barra dei comandi** sull'immagine ingrandita: pausa, posizione nel video e tempo (compare muovendo il mouse).
+- Con l'immagine ingrandita: **spazio** o **K** = pausa, **frecce ← →** = indietro/avanti 5 secondi.
+- **Doppio clic** sull'immagine = vista azzerata (zoom 1, centrata).
+
 ## Novità 1.2.0
 - **Zoom che ingrandisce tutto**: con lo zoom il riquadro 3D esce dal riquadro del video e cresce fino a coprire tutta la finestra del browser (utile con gli Short verticali); solo oltre la finestra l'immagine viene tagliata. Zoom massimo 8x.
 - **Rotella del mouse** sopra il video: zoom avanti e indietro verso il punto del mouse (la pagina non scorre).
